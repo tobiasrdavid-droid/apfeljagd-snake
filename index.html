@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Apfeljagd · Snake</title>
+<style>
+:root{color-scheme:dark;font:16px system-ui,sans-serif;background:#141a13;color:#f6f1dc}
+*{box-sizing:border-box}
+body{margin:0;min-height:100svh;background:radial-gradient(ellipse at top,#2b3823,transparent 65%)}
+main{width:min(100%,520px);margin:auto;padding:16px}
+header{display:flex;align-items:end;justify-content:space-between;gap:8px;margin-bottom:12px}
+h1{font-size:clamp(1.55rem,7vw,2.7rem);line-height:1;margin:0;letter-spacing:-.06em}
+.stats{display:flex;gap:12px;text-align:right;font-size:.73rem;color:#d0d6bc}
+.stats strong{display:block;color:#f6f1dc;font-size:1.25rem;font-variant-numeric:tabular-nums}
+.arena{position:relative;border:2px solid #718050;border-radius:16px;overflow:hidden;background:#212c1b}
+canvas{display:block;width:100%;height:auto;touch-action:none}
+.panel{position:absolute;inset:0;display:grid;place-items:center;background:#11190f99;text-align:center;padding:12px}
+.panel[hidden],#pause[hidden]{display:none}
+.card{background:#1b2518;border:1px solid #77895a;border-radius:16px;padding:18px;max-width:95%}
+h2{margin:0 0 6px;font-size:1.45rem}
+p{margin:0 0 14px;color:#d0d6bc}
+button{border:1px solid #77895a;border-radius:11px;background:#283723;color:inherit;min-height:44px;padding:8px 14px;font:inherit;font-weight:700;touch-action:manipulation;cursor:pointer}
+button:active{background:#435a32}
+button:focus-visible{outline:3px solid #ffca76;outline-offset:2px}
+#action{background:#c9ef81;color:#1c2914;border:0}
+.controls{margin:12px auto 0;display:grid;grid-template-columns:repeat(3,56px);grid-template-areas:". up pause" "left down right";gap:5px;justify-content:center}
+.controls button{font-size:1.35rem;line-height:1;min-height:46px;padding:0}
+#pause{font-size:1rem}
+.help{text-align:center;font-size:.8rem;margin:10px 0 0}
+@media (pointer:fine){.controls{display:none}.controls:has(#pause:not([hidden])){display:flex}#pause{padding:0 16px}.touch-help{display:none}}
+@media (pointer:coarse){.key-help{display:none}.arena{max-width:min(100%,calc(100svh - 222px));margin:auto}}
+@media (orientation:landscape) and (pointer:coarse) and (max-height:520px){
+ main{width:min(100%,650px);display:grid;grid-template-columns:1fr 180px;column-gap:12px;align-items:center}
+ header,.help{grid-column:1/-1}.arena{width:min(100%,calc(100svh - 105px));max-width:none}.controls{margin:0}
+}
+</style>
+</head>
+<body>
+<main>
+<header>
+<h1>Apfeljagd</h1>
+<div class="stats"><span>Punkte<strong id="score">0</strong></span><span>Rekord<strong id="best">0</strong></span></div>
+</header>
+<div class="arena">
+<canvas id="board" width="480" height="480" aria-label="Snake-Spielfeld"></canvas>
+<div class="panel" id="panel">
+<div class="card">
+<h2 id="heading" aria-live="polite">Bereit?</h2>
+<p id="detail">Sammle Äpfel und weiche dem Rand und deinem Schwanz aus.</p>
+<button id="action" type="button">Spielen</button>
+</div>
+</div>
+</div>
+<div class="controls" aria-label="Spielsteuerung">
+<button style="grid-area:up" data-dir="up" aria-label="Nach oben">↑</button>
+<button style="grid-area:left" data-dir="left" aria-label="Nach links">←</button>
+<button style="grid-area:down" data-dir="down" aria-label="Nach unten">↓</button>
+<button style="grid-area:right" data-dir="right" aria-label="Nach rechts">→</button>
+<button id="pause" style="grid-area:pause" aria-label="Pause" hidden>Ⅱ</button>
+</div>
+<p class="help key-help">Pfeiltasten oder WASD · Leertaste für Pause</p>
+<p class="help touch-help">Auf dem Spielfeld wischen oder die Pfeile antippen</p>
+</main>
+<script>
+'use strict';
+const byId = id => document.getElementById(id);
+const board = byId('board');
+const ctx = board.getContext('2d');
+const panel = byId('panel');
+const action = byId('action');
+const pause = byId('pause');
+const side = 20;
+const cell = board.width / side;
+const vectors = {up:[0,-1], down:[0,1], left:[-1,0], right:[1,0]};
+const keys = {arrowup:'up',arrowdown:'down',arrowleft:'left',arrowright:'right',w:'up',s:'down',a:'left',d:'right'};
+const storageKey = 'apfeljagd-snake-record-v1';
+let best = 0;
+try { best = Number(localStorage.getItem(storageKey)) || 0; } catch {}
+byId('best').textContent = best;
+
+let snake, direction, turns, food, points, timer;
+let state = 'ready';
+
+function reset() {
+  snake = [{x:7,y:10},{x:6,y:10},{x:5,y:10}];
+  direction = 'right';
+  turns = [];
+  food = {x:13,y:10};
+  points = 0;
+  byId('score').textContent = points;
+}
+
+function queueTurn(next) {
+  if (state !== 'running' || turns.length === 2) return;
+  const previous = turns.at(-1) || direction;
+  const [dx,dy] = vectors[previous];
+  const [nx,ny] = vectors[next];
+  if (dx * nx + dy * ny === 0) turns.push(next);
+}
+
+function spawnFood() {
+  const occupied = new Set(snake.map(({x,y}) => y * side + x));
+  const free = [];
+  for (let i = 0; i < side * side; i++) {
+    if (!occupied.has(i)) free.push(i);
+  }
+  if (!free.length) return null;
+  const index = free[Math.floor(Math.random() * free.length)];
+  return {x:index % side,y:Math.floor(index / side)};
+}
+
+function transition(next, title, detail, label) {
+  clearTimeout(timer);
+  state = next;
+  panel.hidden = next === 'running';
+  pause.hidden = next !== 'running';
+  if (next === 'running') {
+    action.blur();
+    schedule();
+  } else {
+    byId('heading').textContent = title;
+    byId('detail').textContent = detail;
+    action.textContent = label;
+    action.focus({preventScroll:true});
+  }
+}
+
+function schedule() {
+  timer = setTimeout(step, Math.max(75, 171 - Math.floor(points / 4) * 9));
+}
+
+function step() {
+  if (state !== 'running') return;
+  direction = turns.shift() || direction;
+  const [dx,dy] = vectors[direction];
+  const x = snake[0].x + dx;
+  const y = snake[0].y + dy;
+  const eats = x === food.x && y === food.y;
+  // The tail vacates its cell on moves without growth.
+  const bodyLength = snake.length - (eats ? 0 : 1);
+  const hitsBody = snake.some((part,i) => i < bodyLength && part.x === x && part.y === y);
+  const hitsWall = x < 0 || y < 0 || x >= side || y >= side;
+  if (hitsBody || hitsWall) {
+    transition('over', 'Spiel vorbei', (hitsWall ? 'Rand berührt.' : 'Schwanz berührt.') + ' Punkte: ' + points, 'Nochmal spielen');
+    return;
+  }
+  snake.unshift({x,y});
+  if (eats) {
+    points++;
+    byId('score').textContent = points;
+    if (points > best) {
+      best = points;
+      byId('best').textContent = best;
+      try { localStorage.setItem(storageKey, String(best)); } catch {}
+    }
+    food = spawnFood();
+  } else {
+    snake.pop();
+  }
+  draw();
+  if (food) schedule();
+  else transition('won', 'Gewonnen!', 'Das ganze Spielfeld ist voll. Punkte: ' + points, 'Nochmal spielen');
+}
+
+function draw() {
+  for (let y = 0; y < side; y++) {
+    for (let x = 0; x < side; x++) {
+      ctx.fillStyle = (x+y)%2 ? '#26331f' : '#212d1b';
+      ctx.fillRect(x*cell,y*cell,cell,cell);
+    }
+  }
+  if (food) {
+    const x = (food.x + .5) * cell;
+    const y = (food.y + .56) * cell;
+    ctx.fillStyle = '#ff775d';
+    ctx.beginPath();
+    ctx.ellipse(x,y,8,7,0,0,2*Math.PI);
+    ctx.fill();
+    ctx.fillStyle = '#d1f58a';
+    ctx.beginPath();
+    ctx.ellipse(x+3,y-9,4,2,-.55,0,2*Math.PI);
+    ctx.fill();
+  }
+  snake.forEach(({x,y},i) => {
+    ctx.fillStyle = i === 0 ? '#d5fa91' : i % 2 ? '#94c654' : '#abd76b';
+    ctx.beginPath();
+    ctx.roundRect(x*cell+1,y*cell+1,cell-2,cell-2,5);
+    ctx.fill();
+  });
+  const [dx,dy] = vectors[direction];
+  const x = (snake[0].x+.5)*cell + dx*5;
+  const y = (snake[0].y+.5)*cell + dy*5;
+  ctx.fillStyle = '#212d1b';
+  for (const offset of [-4,4]) {
+    ctx.beginPath();
+    ctx.arc(x+dy*offset,y+dx*offset,2,0,2*Math.PI);
+    ctx.fill();
+  }
+}
+
+function play() {
+  if (state !== 'paused') reset();
+  draw();
+  transition('running');
+}
+
+function pauseGame() {
+  if (state === 'running') transition('paused','Pause','Deine Runde wartet auf dich.','Weiterspielen');
+}
+
+action.addEventListener('click',play);
+pause.addEventListener('click',pauseGame);
+document.querySelectorAll('[data-dir]').forEach(button => {
+  button.addEventListener('click', () => queueTurn(button.dataset.dir));
+});
+
+document.addEventListener('keydown', event => {
+  if (event.altKey || event.ctrlKey || event.metaKey) return;
+  const key = event.key.toLowerCase();
+  if (Object.hasOwn(keys,key)) {
+    if (state === 'running') event.preventDefault();
+    queueTurn(keys[key]);
+  } else if (key === ' ' || key === 'escape') {
+    if (key === 'escape' && state !== 'running' && state !== 'paused') return;
+    if (key === ' ' && event.target instanceof HTMLButtonElement && state !== 'running') return;
+    event.preventDefault();
+    if (event.repeat) return;
+    if (state === 'running') pauseGame();
+    else play();
+  }
+});
+
+let gesture;
+board.addEventListener('pointerdown', event => {
+  if (!event.isPrimary || state !== 'running') return;
+  gesture = {id:event.pointerId,x:event.clientX,y:event.clientY};
+  board.setPointerCapture(event.pointerId);
+});
+function steer(event) {
+  if (gesture?.id !== event.pointerId) return;
+  const dx = event.clientX - gesture.x;
+  const dy = event.clientY - gesture.y;
+  if (Math.max(Math.abs(dx),Math.abs(dy)) < 14) return;
+  queueTurn(Math.abs(dx) >= Math.abs(dy)
+    ? (dx > 0 ? 'right' : 'left')
+    : (dy > 0 ? 'down' : 'up'));
+  gesture = undefined;
+}
+board.addEventListener('pointermove',steer);
+board.addEventListener('pointerup', event => {
+  steer(event);
+  if (gesture?.id === event.pointerId) gesture = undefined;
+});
+board.addEventListener('lostpointercapture', event => {
+  if (gesture?.id === event.pointerId) gesture = undefined;
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) pauseGame();
+});
+reset();
+draw();
+</script>
+</body>
+</html>
