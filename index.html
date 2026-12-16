@@ -15,7 +15,7 @@ h1{font-size:clamp(1.55rem,7vw,2.7rem);line-height:1;margin:0;letter-spacing:-.0
 .stats strong{display:block;color:#f6f1dc;font-size:1.25rem;font-variant-numeric:tabular-nums}
 .arena{position:relative;border:2px solid #718050;border-radius:16px;overflow:hidden;background:#212c1b}
 canvas{display:block;width:100%;height:auto;touch-action:none}
-.panel{position:absolute;inset:0;display:grid;place-items:center;background:#11190f99;text-align:center;padding:12px}
+.panel{position:absolute;inset:0;display:grid;place-items:safe center;overflow:auto;background:#11190f99;text-align:center;padding:12px}
 .panel[hidden],#pause[hidden]{display:none}
 .card{background:#1b2518;border:1px solid #77895a;border-radius:16px;padding:18px;max-width:95%}
 h2{margin:0 0 6px;font-size:1.45rem}
@@ -27,12 +27,27 @@ button:focus-visible{outline:3px solid #ffca76;outline-offset:2px}
 .controls{margin:12px auto 0;display:grid;grid-template-columns:repeat(3,56px);grid-template-areas:". up pause" "left down right";gap:5px;justify-content:center}
 .controls button{font-size:1.35rem;line-height:1;min-height:46px;padding:0}
 #pause{font-size:1rem}
+[hidden]{display:none!important}
+#profile{margin:0 0 12px}
+#profile label{display:block;margin-bottom:4px;text-align:left;font-size:.85rem}
+#nickname{width:100%;padding:8px;font:inherit;border:1px solid #77895a;border-radius:8px;background:#141a13;color:inherit}
+#profile-hint{margin:6px 0 0;text-align:left;font-size:.76rem}
+#player-bar{margin:0 0 8px;display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:.85rem}
+#player-bar button,#retry{min-height:36px;font-size:.82rem}
+.leaderboard{margin-top:24px}
+.leaderboard select{font:inherit;margin-bottom:8px}
+.leaderboard table{width:100%;border-collapse:collapse;font-size:.85rem}
+.leaderboard :is(th,td){text-align:left;padding:7px 4px;border-bottom:1px solid #46513a;overflow-wrap:anywhere}
+.leaderboard td:first-child{max-width:12ch}
+#leader-message,#sync-status{font-size:.82rem;margin:8px 0}
+#sync-status:empty{display:none}
+@media (orientation:landscape) and (pointer:coarse) and (max-height:520px){#player-bar,.leaderboard,#sync-status,#retry{grid-column:1/-1}}
 .help{text-align:center;font-size:.8rem;margin:10px 0 0}
 @media (pointer:fine){.controls{display:none}.controls:has(#pause:not([hidden])){display:flex}#pause{padding:0 16px}.touch-help{display:none}}
 @media (pointer:coarse){.key-help{display:none}.arena{max-width:min(100%,calc(100svh - 222px));margin:auto}}
 @media (orientation:landscape) and (pointer:coarse) and (max-height:520px){
  main{width:min(100%,650px);display:grid;grid-template-columns:1fr 180px;column-gap:12px;align-items:center}
- header,.help{grid-column:1/-1}.arena{width:min(100%,calc(100svh - 105px));max-width:none}.controls{margin:0}
+ header,.help{grid-column:1/-1}.card{padding:9px}.card>p{font-size:.82rem;margin-bottom:6px}#profile{margin-bottom:6px}.arena{width:min(100%,calc(100svh - 105px));max-width:none}.controls{margin:0}
 }
 </style>
 </head>
@@ -42,12 +57,18 @@ button:focus-visible{outline:3px solid #ffca76;outline-offset:2px}
 <h1>Apfeljagd</h1>
 <div class="stats"><span>Punkte<strong id="score">0</strong></span><span>Rekord<strong id="best">0</strong></span></div>
 </header>
+<div id="player-bar" hidden><span>Spielername <strong id="active-name"></strong></span><button id="switch-player" type="button">Name wechseln</button></div>
 <div class="arena">
 <canvas id="board" width="480" height="480" aria-label="Snake-Spielfeld"></canvas>
 <div class="panel" id="panel">
 <div class="card">
 <h2 id="heading" aria-live="polite">Bereit?</h2>
 <p id="detail">Sammle Äpfel und weiche dem Rand und deinem Schwanz aus.</p>
+<form id="profile">
+<label for="nickname">Dein Spielername</label>
+<input id="nickname" maxlength="24" autocomplete="off" placeholder="z. B. Apfelfuchs" aria-describedby="profile-hint" required>
+<p id="profile-hint">Spitzname, Punkte, Zeitpunkt und Gerätetyp stehen in der öffentlichen Bestenliste.</p>
+</form>
 <button id="action" type="button">Spielen</button>
 </div>
 </div>
@@ -61,6 +82,16 @@ button:focus-visible{outline:3px solid #ffca76;outline-offset:2px}
 </div>
 <p class="help key-help">Pfeiltasten oder WASD · Leertaste für Pause</p>
 <p class="help touch-help">Auf dem Spielfeld wischen oder die Pfeile antippen</p>
+<p id="sync-status" role="status"></p><button id="retry" hidden>Erneut speichern</button>
+<section class="leaderboard" aria-labelledby="leader-title">
+<h2 id="leader-title">Gemeinsame Bestenliste</h2>
+<select id="leader-view" aria-label="Ansicht der Bestenliste"><option value="top">Beste Runden</option><option value="recent">Letzte Runden</option></select>
+<p id="leader-message" role="status">Bestenliste wird geladen …</p>
+<table id="leader-table" hidden>
+<thead><tr><th>Spieler</th><th>Punkte</th><th>Gespielt am</th><th>Gerät</th></tr></thead>
+<tbody id="leader-rows"></tbody>
+</table>
+</section>
 </main>
 <script>
 'use strict';
@@ -81,6 +112,129 @@ byId('best').textContent = best;
 
 let snake, direction, turns, food, points, timer;
 let state = 'ready';
+const scoresURL = 'https://apfeljagd-bestenliste.bensbergtobi.chatgpt.site/scores';
+const profileForm = byId('profile');
+const nickname = byId('nickname');
+const retry = byId('retry');
+const leaderboardView = byId('leader-view');
+
+function readSaved(key, fallback) {
+  try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; }
+}
+
+function saveLocal(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch {}
+}
+
+const profileKey = 'apfeljagd-profile-v1';
+const queueKey = 'apfeljagd-pending-v1';
+let profile = readSaved(profileKey, null);
+nickname.value = profile?.nickname || '';
+let roundId;
+let saving = false;
+let refreshVersion = 0;
+const volatilePending = new Map();
+
+async function loadLeaderboard() {
+  const request = ++refreshVersion;
+  const message = byId('leader-message');
+  try {
+    const response = await fetch(scoresURL + '?view=' + leaderboardView.value, {
+      signal:AbortSignal.timeout(8000)
+    });
+    if (!response.ok) throw Error();
+    const rows = await response.json();
+    if (request !== refreshVersion) return;
+    const table = byId('leader-table');
+    const date = new Intl.DateTimeFormat('de-DE',{dateStyle:'short',timeStyle:'short',timeZone:'Europe/Berlin'});
+    const entries = rows.map(row => {
+      const tr = document.createElement('tr');
+      for (const value of [row.nickname,row.points,date.format(new Date(row.played_at)) + ' Uhr',row.device]) {
+        const td = document.createElement('td');
+        td.textContent = value;
+        tr.append(td);
+      }
+      return tr;
+    });
+    byId('leader-rows').replaceChildren(...entries);
+    table.hidden = !rows.length;
+    message.textContent = rows.length ? '' : 'Hier erscheinen die abgeschlossenen Runden.';
+  } catch {
+    if (request === refreshVersion) message.textContent = 'Bestenliste momentan nicht erreichbar.';
+  }
+}
+
+function rememberScore() {
+  const ua = navigator.userAgent;
+  const tablet = /iPad|Tablet/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1)
+    || (/Android/i.test(ua) && !/Mobile/i.test(ua));
+  const device = tablet ? 'Tablet' : /Mobile|iPhone|Android/i.test(ua) ? 'Handy' : 'Computer';
+  const score = {id:roundId,player:profile.id,nickname:profile.nickname,device,points};
+  volatilePending.set(score.id,score);
+  saveLocal(queueKey + score.id,score);
+  void syncScores();
+}
+
+function pendingScores() {
+  const scores = new Map(volatilePending);
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (!key.startsWith(queueKey)) continue;
+      const score = readSaved(key,null);
+      if (score) scores.set(score.id,score);
+    }
+  } catch {}
+  return scores;
+}
+
+async function syncScores() {
+  if (saving || !pendingScores().size) return;
+  saving = true;
+  retry.hidden = true;
+  const status = byId('sync-status');
+  status.textContent = 'Punktestand wird gespeichert …';
+  try {
+    while (pendingScores().size) {
+      const score = pendingScores().values().next().value;
+      const response = await fetch(scoresURL,{
+        method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify(score),signal:AbortSignal.timeout(8000)
+      });
+      if (!response.ok) throw Error();
+      volatilePending.delete(score.id);
+      try { localStorage.removeItem(queueKey + score.id); } catch {}
+    }
+    status.textContent = 'Punktestand gespeichert.';
+    void loadLeaderboard();
+  } catch {
+    status.textContent = 'Punktestand wartet auf Verbindung.';
+    retry.hidden = false;
+  } finally { saving = false; }
+}
+
+function changePlayer() {
+  state = 'ready';
+  reset();
+  draw();
+  profileForm.hidden = false;
+  byId('player-bar').hidden = true;
+  transition('ready','Bereit?','Bestätige deinen Spielernamen und starte.','Spielen');
+  nickname.focus({preventScroll:true});
+}
+
+function confirmPlayer() {
+  const name = nickname.value.normalize('NFC').trim();
+  if (!/^[\p{L}\p{M}\p{N} _.\-]{1,24}$/u.test(name)) {
+    nickname.setCustomValidity('Bitte nutze 1–24 Zeichen aus Buchstaben, Zahlen, Leerzeichen, Punkt, Unterstrich oder Bindestrich.');
+    nickname.reportValidity();
+    return false;
+  }
+  profile = {nickname:name,id:profile?.nickname === name ? profile.id : crypto.randomUUID()};
+  saveLocal(profileKey,profile);
+  profileForm.hidden = true;
+  byId('active-name').textContent = name;
+  return true;
+}
 
 function reset() {
   snake = [{x:7,y:10},{x:6,y:10},{x:5,y:10}];
@@ -115,6 +269,7 @@ function transition(next, title, detail, label) {
   state = next;
   panel.hidden = next === 'running';
   pause.hidden = next !== 'running';
+  byId('player-bar').hidden = next !== 'over' && next !== 'won';
   if (next === 'running') {
     action.blur();
     schedule();
@@ -142,6 +297,7 @@ function step() {
   const hitsBody = snake.some((part,i) => i < bodyLength && part.x === x && part.y === y);
   const hitsWall = x < 0 || y < 0 || x >= side || y >= side;
   if (hitsBody || hitsWall) {
+    rememberScore();
     transition('over', 'Spiel vorbei', (hitsWall ? 'Rand berührt.' : 'Schwanz berührt.') + ' Punkte: ' + points, 'Nochmal spielen');
     return;
   }
@@ -160,7 +316,10 @@ function step() {
   }
   draw();
   if (food) schedule();
-  else transition('won', 'Gewonnen!', 'Das ganze Spielfeld ist voll. Punkte: ' + points, 'Nochmal spielen');
+  else {
+    rememberScore();
+    transition('won', 'Gewonnen!', 'Das ganze Spielfeld ist voll. Punkte: ' + points, 'Nochmal spielen');
+  }
 }
 
 function draw() {
@@ -200,7 +359,11 @@ function draw() {
 }
 
 function play() {
-  if (state !== 'paused') reset();
+  if (state === 'ready' && !confirmPlayer()) return;
+  if (state !== 'paused') {
+    reset();
+    roundId = crypto.randomUUID();
+  }
   draw();
   transition('running');
 }
@@ -210,13 +373,20 @@ function pauseGame() {
 }
 
 action.addEventListener('click',play);
+profileForm.addEventListener('submit', event => { event.preventDefault(); play(); });
+nickname.addEventListener('input', () => nickname.setCustomValidity(''));
+byId('switch-player').addEventListener('click',changePlayer);
+retry.addEventListener('click',syncScores);
+leaderboardView.addEventListener('change',loadLeaderboard);
+window.addEventListener('online',syncScores);
+setInterval(() => { if (!document.hidden && state !== 'running') void loadLeaderboard(); },20000);
 pause.addEventListener('click',pauseGame);
 document.querySelectorAll('[data-dir]').forEach(button => {
   button.addEventListener('click', () => queueTurn(button.dataset.dir));
 });
 
 document.addEventListener('keydown', event => {
-  if (event.altKey || event.ctrlKey || event.metaKey) return;
+  if (event.altKey || event.ctrlKey || event.metaKey || event.target === nickname || event.target === leaderboardView) return;
   const key = event.key.toLowerCase();
   if (Object.hasOwn(keys,key)) {
     if (state === 'running') event.preventDefault();
@@ -260,6 +430,8 @@ document.addEventListener('visibilitychange', () => {
 });
 reset();
 draw();
+void loadLeaderboard();
+void syncScores();
 </script>
 </body>
 </html>
